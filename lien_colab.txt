@@ -1,0 +1,2 @@
+Lien Colab du projet NLP (partage : tous les utilisateurs disposant du lien, Lecteur)
+https://colab.research.google.com/drive/1_YVZYNUin0vKgbHvaj0PRxCuciKthFEB?usp=sharing

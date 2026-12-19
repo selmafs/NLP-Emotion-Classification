@@ -1,0 +1,466 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{fontspec}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{xltabular}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{microtype}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black,citecolor=blue!50!black]{hyperref}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.6em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{0.6em}{}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcommand{\pp}{\,pp}
+\newcommand{\best}[1]{\textbf{#1}}
+
+\definecolor{boxgray}{gray}{0.95}
+\newcommand{\keypoint}[1]{%
+  \par\smallskip\noindent\colorbox{boxgray}{\parbox{\dimexpr\linewidth-2\fboxsep}{\small #1}}\par\smallskip}
+
+\title{\textbf{Emotion Classification in English Tweets}\\[4pt]
+\large Methodological Justification and Critical Discussion}
+\author{Selma Fekih Slimane\\
+\small Individual NLP Project, 2026--2027}
+\date{}
+
+\begin{document}
+\maketitle
+\vspace{-1em}
+
+\begin{abstract}
+\noindent This document answers the six points raised in the project feedback. For each one, it explains
+what I decided, which alternatives I considered, and what evidence supports the decision. All
+numbers come from the single recorded top-to-bottom run of the submitted notebook (TweetEval
+\emph{emotion}: 3,232 training tweets after de-duplication, 374 validation tweets, 1,421 test tweets;
+four classes: anger, joy, optimism, sadness). Unless stated otherwise, scores are validation
+macro-F1. ``pp'' means percentage points.
+\end{abstract}
+
+\section*{Summary of the study}
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}lLr@{}}
+\toprule
+Family & Best configuration & Val.\ macro-F1 \\
+\midrule
+Majority baseline & Dummy (always \emph{anger}) & 0.150 \\
+Sparse linear     & LR, character TF-IDF, hashtag marker removed & 0.624 \\
+Sequence model    & BiLSTM, trainable embeddings (64 dim., dropout 0.5) & 0.547 \\
+Compact Transformer & BERT-mini (4 layers, 11.2\,M parameters) & 0.679 \\
+Transformer       & DistilBERT, P0 (minimal preprocessing) & 0.757 \\
+\textbf{Selected} & \textbf{DistilBERT, emoji converted to text} & \textbf{0.762} \\
+\midrule
+\multicolumn{2}{@{}l}{\textbf{Final test (single evaluation, 1,421 tweets)}} & \textbf{0.771} \\
+\multicolumn{3}{@{}l}{\footnotesize Test accuracy 0.804, weighted-F1 0.805; per-class test F1: anger 0.846, joy 0.820, optimism 0.633, sadness 0.787.}\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+%=====================================================================
+\section{Why I selected these models}
+%=====================================================================
+
+The research question asks how \emph{preprocessing, representation and model choice} affect the
+classification. To answer it, I needed models that each add one source of information compared with
+the previous one, rather than several models of the same kind. The models therefore form a ladder.
+
+\begin{enumerate}[label=\textbf{(\arabic*)}]
+\item \textbf{Majority-class dummy.} It ignores the text and always predicts \emph{anger}, the largest
+  class (43\%). It gives accuracy 0.428 but macro-F1 only 0.150. This shows how misleading accuracy is
+  on this dataset and gives the reference that every real model must beat.
+
+\item \textbf{Logistic Regression and Linear SVM on sparse features.} These are the standard strong
+  baselines for short-text classification. I chose them for three reasons:
+  \begin{itemize}
+  \item they are fast (a few seconds per fit), so I could run many controlled preprocessing and
+    representation comparisons that would be too expensive with neural models;
+  \item they are convex, so the result does not depend on a random seed: a difference between two
+    pipelines comes from the pipeline, not from initialisation noise;
+  \item they are interpretable: the learned weights can be compared with the distinctive terms
+    found in the EDA (e.g.\ \#fuming, \#sad).
+  \end{itemize}
+  I used two linear classifiers with different losses (log-loss versus squared hinge) to check whether
+  the classifier matters at a fixed representation. It barely does: LR and SVM differ by less than
+  1\pp{} at each representation (Table~\ref{tab:repr}), so the representation is the more important
+  factor.
+
+\item \textbf{BiLSTM with embeddings trained from scratch.} This is the first model that reads word
+  \emph{order}. A bag of n-grams cannot represent long-distance relations such as ``not \dots\ happy''
+  or ``happy exterior, not the hopelessness I feel inside'' (a training example from the EDA). The
+  BiLSTM tests whether sequence modelling alone helps when no external knowledge is available.
+
+\item \textbf{BERT-mini and DistilBERT (fine-tuned pretrained encoders).} These add knowledge from
+  pretraining on large general-English corpora. With only 3,232 tweets, I expected pretraining to be
+  the main lever, and the BiLSTM result confirmed it (Section~\ref{sec:results}). I compared two
+  encoders of very different size (11.2\,M vs 67.0\,M parameters) to see whether a compact model is
+  enough. DistilBERT was preferred to full BERT-base because it keeps most of BERT's accuracy with
+  six layers instead of twelve (Sanh et al., 2019), so it fits in a free Colab GPU and trains in under a
+  minute per run. I deliberately did \emph{not} use a checkpoint already fine-tuned on TweetEval,
+  because that model would have seen this benchmark during its own training.
+\end{enumerate}
+
+\keypoint{\textbf{In short:} each model adds one ingredient (text $\rightarrow$ weighted n-grams
+$\rightarrow$ word order $\rightarrow$ pretrained context), so the gaps between them answer the research
+question directly.}
+
+%=====================================================================
+\section{Why I chose these hyperparameters}
+%=====================================================================
+
+I followed one rule for every family: \textbf{hyperparameters are chosen on training data
+(cross-validation) or on the validation split, never on the test split}. Where I could not afford a
+search, I used a documented standard value and said so.
+
+\subsection{Sparse models}
+\begin{itemize}
+\item \textbf{Regularisation $C$.} I chose it with 3-fold stratified cross-validation on the training
+  set only, using macro-F1 as the score and refitting the vectorizer inside each fold to avoid
+  vocabulary leakage. Grid $C\in\{0.1, 1, 10\}$:
+
+  \begin{center}\small
+  \begin{tabular}{@{}lccc@{}}
+  \toprule
+  & $C=0.1$ & $C=1$ & $C=10$ \\
+  \midrule
+  LR  (CV macro-F1) & 0.522 & 0.574 & \best{0.583} \\
+  SVM (CV macro-F1) & 0.565 & \best{0.593} & 0.577 \\
+  \bottomrule
+  \end{tabular}
+  \end{center}
+  LR prefers weak regularisation ($C=10$) and SVM prefers $C=1$. The training score is already
+  0.94--0.99 for these values, which shows that the models fit the training set easily; the limiting
+  factor is generalisation, not capacity. The selected $C$ was then kept fixed for all later
+  comparisons, so that differences between pipelines are not mixed with re-tuning.
+\item \textbf{Class weights.} \texttt{class\_weight="balanced"}, i.e.\ $w_c = N/(K\cdot N_c)$, which
+  gives optimism (294 tweets) a weight of 2.75 and anger (1,400 tweets) 0.58. I tested this choice
+  directly: removing the weights lowers macro-F1 from 0.575 to 0.547 ($-2.8$\pp).
+\item \textbf{Vectorizer settings.} Word features use uni- and bigrams (to keep local negation such as
+  ``not happy''), \texttt{min\_df=2} (to drop one-off typos and names), \texttt{max\_df=0.95} and a
+  20,000-feature cap. Character features use 3--5-grams, which capture hashtag fragments, elongations
+  (``sooo'') and spelling variants. Sublinear TF prevents a repeated word from dominating a tweet.
+  Automatic lowercasing is disabled so that case is controlled by the preprocessing pipeline and can
+  be tested as its own ablation.
+\end{itemize}
+
+\subsection{BiLSTM}
+\begin{itemize}
+\item \textbf{Validation grid on size and dropout.} With 3,232 training tweets the main risk is
+  overfitting, so I searched the two settings that control it: embedding/hidden size $\{64,128\}$ and
+  dropout $\{0.35, 0.5\}$. The most regularised small model won:
+
+  \begin{center}\small
+  \begin{tabular}{@{}cccc@{}}
+  \toprule
+  Size & Dropout & Parameters & Val.\ macro-F1 \\
+  \midrule
+  64  & 0.35 & 340\,k & 0.523 \\
+  64  & 0.50 & 340\,k & \best{0.547} \\
+  128 & 0.35 & 812\,k & 0.534 \\
+  128 & 0.50 & 812\,k & 0.510 \\
+  \bottomrule
+  \end{tabular}
+  \end{center}
+\item \textbf{Fixed values.} AdamW with learning rate $2\times10^{-3}$ (a usual value for small
+  recurrent models trained from scratch), batch size 64, class-balanced cross-entropy.
+\item \textbf{Epochs and early stopping.} At most 25 epochs, patience 4 on validation macro-F1, and
+  the best epoch is restored. An earlier draft stopped at 12 epochs while several runs were still
+  improving, so I raised the cap.
+\item \textbf{Sequence length.} The 98th percentile of training lengths (33 tokens), so only about
+  2\% of tweets are truncated while padding is kept small.
+\end{itemize}
+
+\subsection{Transformers}
+\begin{itemize}
+\item \textbf{Learning rate $2\times10^{-5}$, batch size 32, weight decay 0.01.} These are within the
+  ranges recommended for BERT fine-tuning by Devlin et al.\ (2019), who suggest learning rates
+  $\{5,3,2\}\times10^{-5}$ and batch sizes $\{16,32\}$. I chose the most conservative learning rate
+  because the dataset is small and a large step can destroy pretrained knowledge. I did not run a
+  learning-rate search, and I say so in the limitations (Section~\ref{sec:limits}).
+\item \textbf{Maximum 5 epochs with patience 2.} In an earlier draft with a 3-epoch cap, every
+  Transformer run reached its best score at the last epoch, so early stopping never acted and the
+  models were probably under-trained. With a 5-epoch cap the stopping rule now decides: DistilBERT
+  peaks at epoch 3, and afterwards its validation loss rises (0.652 $\rightarrow$ 0.699
+  $\rightarrow$ 0.760) while training F1 keeps increasing, which is the expected overfitting pattern.
+\item \textbf{Maximum length 44 subwords.} The 98th percentile of training subword lengths, capped at
+  64. Truncation affects under 2\% of tweets.
+\item \textbf{Same settings for both encoders.} BERT-mini and DistilBERT share the learning rate,
+  batch size, epochs, stopping rule, class weights and seed, so that the comparison between them is as
+  fair as possible.
+\end{itemize}
+
+%=====================================================================
+\section{Why I used these evaluation metrics}
+%=====================================================================
+
+\textbf{Macro-F1 is the primary metric} because the classes are strongly imbalanced
+(anger 43\%, optimism 9\%) and each emotion matters equally. Macro-F1 averages the per-class F1
+scores without weighting by class size, so a model cannot score well by ignoring optimism. The dummy
+model shows the problem with accuracy: 42.8\% accuracy, but macro-F1 0.150, because it never predicts
+three of the four emotions. Macro-F1 is also the official metric of the TweetEval emotion task
+(Barbieri et al., 2020), so my scores are comparable with the literature.
+
+I report four other metrics because each answers a different question:
+\begin{itemize}
+\item \textbf{Accuracy}: the overall fraction correct, which is easy to interpret but dominated by
+  anger;
+\item \textbf{Weighted-F1}: per-class F1 weighted by support, i.e.\ the performance a user would
+  experience on data with the same class distribution;
+\item \textbf{Macro-precision and macro-recall}: they show whether errors are mostly false alarms or
+  misses. For example, balanced class weights increase recall on small classes, sometimes at the cost
+  of precision;
+\item \textbf{Per-class F1 and confusion matrices}: averages hide where errors come from. They show
+  that optimism is the hardest class for every model family and that most confusions are between
+  emotions of the same valence (anger $\leftrightarrow$ sadness, joy $\leftrightarrow$ optimism).
+\end{itemize}
+
+\textbf{Uncertainty.} With only 374 validation tweets (28 of them optimism), a difference of one or
+two points can be noise. I therefore added:
+\begin{itemize}
+\item \textbf{paired stratified bootstrap intervals} (1,000 resamples, class proportions preserved) for
+  the main comparisons, on the same validation tweets for both systems;
+\item \textbf{repeated training seeds} for the neural models, to measure variation due to
+  initialisation and shuffling;
+\item \textbf{3-fold training cross-validation} for the sparse models, as a second, independent
+  estimate. For example, lemmatisation (P3) improves both validation (0.575 $\rightarrow$ 0.597) and
+  training CV (0.583 $\rightarrow$ 0.595), so the gain is not an artefact of the validation set.
+\end{itemize}
+
+%=====================================================================
+\section{Understanding of the experimental results}
+\label{sec:results}
+%=====================================================================
+
+\begin{table}[h]
+\centering\small
+\caption{Representation comparison with P1 preprocessing (validation macro-F1; training CV in brackets for LR).}
+\label{tab:repr}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Representation & Logistic Regression & Linear SVM \\
+\midrule
+Bag-of-words, unigrams        & 0.543 \;(0.572) & 0.546 \\
+Bag-of-words, uni+bigrams     & 0.537 \;(0.571) & 0.528 \\
+Word TF-IDF, uni+bigrams      & 0.575 \;(0.583) & 0.584 \\
+Character TF-IDF, 3--5-grams  & \best{0.601} \;(0.629) & \best{0.596} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{1. The representation matters more than the linear classifier.}
+Character TF-IDF beats word TF-IDF, which beats raw counts, for both classifiers, and training CV
+gives the same ranking. Character n-grams work better because tweets contain many spelling variants,
+elongations and hashtags that share sub-strings with ordinary words (\#depressing / depressed). TF-IDF
+beats counts because it down-weights frequent function words; adding bigrams to raw counts does not
+help.
+
+\paragraph{2. Large preprocessing bundles barely matter, but specific operations do.}
+P0, P1 and P2 give 0.576, 0.575 and 0.577: the differences are below 0.2\pp. Single-operation
+ablations, each changing one step of P1, are more informative:
+
+\begin{center}\small
+\begin{tabular}{@{}lrc@{}}
+\toprule
+Change relative to P1 (LR + word TF-IDF) & $\Delta$ macro-F1 & Paired 95\% bootstrap interval \\
+\midrule
+Remove the \# marker, keep the word & \best{+3.77\pp} & [+1.26, +6.49] \\
+Emoji $\rightarrow$ English name    & +1.87\pp & [$-$0.53, +4.51] \\
+Collapse repeated punctuation       & +0.13\pp & [$-$1.18, +1.42] \\
+Lowercase                           & $-$0.28\pp & [$-$3.50, +2.80] \\
+Remove emoji                        & $-$0.38\pp & [$-$2.97, +2.09] \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Only hashtag-marker removal has an interval entirely above zero. My explanation is \emph{vocabulary
+sharing}: \#sad and \emph{sad} become the same feature, so evidence learned from hashtags and from
+ordinary words is pooled. The effect also holds with character features (+2.30\pp), which suggests it
+is not a quirk of one tokenizer. Lowercasing and punctuation collapsing are neutral, so case and
+repeated punctuation add little once the words are known.
+
+\paragraph{3. The sparse models are limited by data, not by capacity.}
+The learning curves rise steadily from 25\% to 100\% of the training data (word TF-IDF: 0.434
+$\rightarrow$ 0.575; character TF-IDF: 0.476 $\rightarrow$ 0.601), and training macro-F1 stays at
+about 0.98--0.99. The resulting gap of about 40\pp{} means the models memorise the training set and
+would benefit from more labelled data or from external knowledge.
+
+\paragraph{4. Word order alone does not help; pretraining does.}
+The BiLSTM (0.547; mean 0.538 $\pm$ 0.016 over three seeds) is \emph{worse} than character TF-IDF.
+This is not a contradiction: its vocabulary is learned from 3,232 tweets, and 20.1\% of validation
+tokens are unknown to it (10.2\% on training). It cannot learn good word representations from so
+little data. The pretrained encoders bring these representations from outside the dataset:
+BERT-mini reaches 0.679 and DistilBERT 0.757.
+
+\paragraph{5. DistilBERT is clearly better than BERT-mini, but not on every tweet.}
+The gain is +7.88\pp{} with a paired bootstrap interval of [+4.14, +11.91], and it is also larger than
+the seed-to-seed variation (BERT-mini 0.654 $\pm$ 0.035; DistilBERT 0.752 $\pm$ 0.007 over two seeds).
+DistilBERT corrects 40 BERT-mini errors but introduces 11 new ones. Its corrections typically require
+reading the overall stance (a complaint that contains the word \emph{smile}, sarcasm, or a negative
+event reframed as hope).
+
+\paragraph{6. Emoji-to-text helps DistilBERT for an identifiable reason.}
+The uncased DistilBERT vocabulary maps most emoji to \texttt{[UNK]}: under P0, 27.8\% of validation
+tweets contain at least one unknown token, and after conversion none do. The change is localised as
+expected. Accuracy on tweets that contain emoji rises from 0.769 to 0.827, while accuracy on tweets
+without emoji is identical (0.804). The overall gain (+0.49\pp, interval [$-$3.18, +4.38]) is,
+however, within the noise, and I interpret it as such (Section~\ref{sec:limits}).
+
+\paragraph{7. Optimism is the hardest emotion for every model.}
+\begin{center}\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Validation F1 & Anger & Joy & Optimism & Sadness \\
+\midrule
+LR (best)         & 0.765 & 0.614 & 0.482 & 0.636 \\
+BiLSTM            & 0.680 & 0.598 & 0.373 & 0.537 \\
+BERT-mini         & 0.811 & 0.663 & 0.567 & 0.674 \\
+DistilBERT (sel.) & 0.865 & 0.817 & \best{0.586} & 0.781 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Optimism is the smallest class (294 training tweets) and overlaps in meaning with joy (positive tone)
+and sadness (hope despite difficulty). Because it remains the weakest class across sparse, sequential
+and contextual models, I attribute the difficulty mainly to the data and the label definitions rather
+than to one model. The test results show the same ranking (optimism 0.633).
+
+\paragraph{8. What the remaining errors are.}
+The selected model makes 71 validation errors. In a class-stratified sample of 24, the most frequent
+primary causes are ambiguous gold labels (7), sarcasm or irony (5), implicit emotion, hashtag-driven
+errors and negation (3 each). In 12 of the 24 cases the gold label itself is debatable without
+conversational context. Two patterns stand out:
+\begin{itemize}
+\item strong training cues that the context reverses (\#terrible followed by ``lol I'm kidding'');
+\item confusions between neighbouring emotions of the same valence: 8 of the 24 are anger
+  $\leftrightarrow$ sadness and 4 are joy $\leftrightarrow$ optimism.
+\end{itemize}
+Compared with the best sparse model, DistilBERT fixes 71 errors and introduces 21, and 50 tweets are
+wrong for both. When a sparse n-gram model and a contextual encoder agree on the same wrong label, the
+text itself probably supports that label (ambiguity, mixed emotion or a debatable gold label), rather
+than one representation failing.
+
+\paragraph{9. The test score is consistent with validation.}
+The test macro-F1 (0.771) is close to, and slightly above, the validation score (0.762). This
+suggests that selecting a model on a small validation set did not produce a strongly optimistic
+estimate. I made no change after seeing the test result.
+
+%=====================================================================
+\section{Critical discussion of limitations}
+\label{sec:limits}
+%=====================================================================
+
+\begin{enumerate}[label=\textbf{L\arabic*.}]
+\item \textbf{Prior test exposure.} An earlier draft of the project evaluated BERT-mini on the official
+  test split. In the revised study, all choices are made on training and validation evidence, and the
+  test is evaluated once at the end. The test set is nevertheless not completely unseen across the
+  whole project history. A stronger claim would require a new, untouched evaluation set.
+
+\item \textbf{The selected model is not significantly better than the runner-up.} DistilBERT with
+  emoji-as-text beats DistilBERT-P0 by 0.49\pp, less than the difference between two DistilBERT seeds
+  (0.757 vs 0.747), and its bootstrap interval includes zero. I applied the selection rule fixed in
+  advance rather than changing it after seeing the scores, but the two pipelines should be considered
+  practically equivalent. The emoji-as-text run also has only one seed.
+
+\item \textbf{Small validation set, many candidates.} 23 configurations were compared on 374 tweets
+  (28 optimism). The best validation score is therefore optimistically biased (``winner's curse''),
+  and the bootstrap intervals are not corrected for multiple comparisons.
+
+\item \textbf{Few seeds.} Two seeds per Transformer and three for the BiLSTM measure sensitivity, but
+  they are too few to estimate variance precisely.
+
+\item \textbf{Limited hyperparameter search for the neural models.} The Transformer learning rate,
+  batch size and weight decay were fixed at standard values and not tuned. The BiLSTM grid had only
+  four points, and its best configuration and the seed-1 BERT-mini reached their best score at the last
+  allowed epoch, so they may be slightly under-trained. For the sparse models, $C$ was tuned for word
+  TF-IDF and reused for the other representations, which may slightly disadvantage character
+  features.
+
+\item \textbf{Confounded comparisons.} BERT-mini and DistilBERT differ in depth, width, pretraining
+  procedure and distillation. The comparison is between complete systems, not a causal experiment
+  about model size.
+
+\item \textbf{Emoji names can mislead.} Converting the emoji for laughing (``face with tears of joy'')
+  inserts the literal word \emph{joy}. This caused at least one documented error in a sarcastic angry
+  tweet, and it shows that a preprocessing step can help on average and still introduce a new
+  shortcut.
+
+\item \textbf{Data and label limitations.} The tweets are older English tweets with one gold label
+  each, while real tweets can express several emotions or none of the four (e.g.\ fear: ``I feel
+  intimidated''). Some are quotations or replies without their context. Performance may not transfer
+  to other platforms, dialects or periods.
+
+\item \textbf{Error analysis is qualitative.} The error categories are my readings of visible cues.
+  They do not prove how the model reasons internally, and the stratified sample describes mechanisms,
+  not their prevalence.
+\end{enumerate}
+
+\textbf{Two improvements I would make with new data:}
+(1) fine-tune an encoder pretrained on social-media text (not on TweetEval) under the same protocol
+with at least five seeds, and report accuracy separately on tweets with emoji, hashtags and negation;
+(2) segment hashtags into words (\#FirstWorldProblems $\rightarrow$ \emph{first world problems}) and map
+emoji to neutral descriptions that avoid emotion words, then test both as controlled ablations on a new
+author- and time-separated test set.
+
+%=====================================================================
+\section{Justification of methodological decisions}
+%=====================================================================
+
+The table below lists the main decisions, the alternative I rejected, and the evidence or reasoning
+behind each choice.
+
+{\small
+\renewcommand{\arraystretch}{1.25}
+\begin{xltabular}{\linewidth}{@{}>{\raggedright\arraybackslash}p{3.3cm}>{\raggedright\arraybackslash}p{3.3cm}L@{}}
+\toprule
+Decision & Rejected alternative & Justification \\
+\midrule
+\endfirsthead
+\toprule
+Decision & Rejected alternative & Justification \\
+\midrule
+\endhead
+Keep the official TweetEval splits & Random re-split of all data & Results stay comparable with the benchmark; no risk of placing near-duplicates on both sides. \\
+Remove 25 exact duplicate pairs from \emph{training only} & De-duplicate every split & Duplicates over-weight some examples during fitting; changing validation or test would break the benchmark. No train--validation overlap was found. \\
+Stop if data are missing or invalid & Silently drop bad rows & Silent deletion hides problems. The audit found no missing or invalid rows. \\
+No stop-word removal & Standard stop-word list & Standard lists delete \emph{not}, \emph{never}, \emph{n't}, and 25.5\% of training tweets contain negation, which can reverse an emotion. \\
+Normalise mentions, keep hashtags, emoji and case in P1 & Remove all social-media symbols & EDA showed that hashtags (43.8\% of tweets) and emoji are among the most distinctive cues (e.g.\ \#fuming $\rightarrow$ anger). Each removal was then tested as a separate ablation. \\
+Change one operation at a time & Compare only bundled pipelines & P0/P1/P2 differed by $<$0.2\pp{} and could not tell which step matters; single-step ablations isolated the hashtag effect (+3.8\pp). \\
+Fit vectorizers, vocabularies and IDF on training only, inside CV folds & Fit on all data & Prevents information from validation or test leaking into the features. \\
+P0 (minimal) for Transformers & Heavy preprocessing & Pretrained tokenizers expect natural text; only emoji conversion was tested, because the tokenizer audit showed emoji become \texttt{[UNK]}. \\
+Class-balanced loss & Unweighted loss or oversampling & Measured gain of +2.8\pp{} for LR; weighting needs no duplicated examples. \\
+Selection rule fixed in advance (highest seed-42 validation macro-F1) & Pick the best seed or the best test score & Choosing the luckiest seed or looking at the test would bias the estimate. Extra seeds are diagnostics only. \\
+Do not refit the winner on train + validation & Retrain on more data before the test & The frozen checkpoint is exactly the one that was validated; its file digest and validation predictions were recorded before the test cell. \\
+Single guarded test evaluation & Test several candidates & Testing several models turns the test set into a second validation set. A runtime guard prevents a second evaluation. \\
+\bottomrule
+\end{xltabular}
+}
+
+\keypoint{\textbf{Overall:} every choice that could influence the result was made on training or
+validation evidence and recorded before the test set was loaded. When the evidence was weak (the
+emoji-as-text margin, the untuned Transformer learning rate), I report it as a limitation instead of a
+finding.}
+
+%=====================================================================
+\section*{References}
+%=====================================================================
+\small
+\begin{itemize}[leftmargin=1.2em]
+\item Barbieri, F., Camacho-Collados, J., Espinosa Anke, L., \& Neves, L. (2020). TweetEval: Unified
+  Benchmark and Comparative Evaluation for Tweet Classification. \emph{Findings of EMNLP}.
+  \url{https://aclanthology.org/2020.findings-emnlp.148/}
+\item Devlin, J., Chang, M.-W., Lee, K., \& Toutanova, K. (2019). BERT: Pre-training of Deep
+  Bidirectional Transformers for Language Understanding. \emph{NAACL}.
+  \url{https://arxiv.org/abs/1810.04805}
+\item Sanh, V., Debut, L., Chaumond, J., \& Wolf, T. (2019). DistilBERT, a distilled version of BERT:
+  smaller, faster, cheaper and lighter. \url{https://arxiv.org/abs/1910.01108}
+\item Turc, I., Chang, M.-W., Lee, K., \& Toutanova, K. (2019). Well-Read Students Learn Better: On the
+  Importance of Pre-training Compact Models. \url{https://arxiv.org/abs/1908.08962}
+\end{itemize}
+
+\end{document}
